@@ -87,6 +87,23 @@ assert_equals "0 0 * * *" "$(alias_to_fields @daily)" "alias @daily -> 0 0 * * *
 assert_equals "0 * * * *" "$(alias_to_fields @hourly)" "alias @hourly -> 0 * * * *"
 assert_equals "" "$(alias_to_fields @reboot)" "alias @reboot -> no schedule"
 
+# 8. Test describe_schedule
+assert_equals "elke dag om 03:00" "$(describe_schedule 0 3 '*' '*' '*')" "describe daily 03:00"
+assert_equals "elke maandag om 04:30" "$(describe_schedule 30 4 '*' '*' 1)" "describe Monday 04:30"
+assert_equals "elke 15 minuten" "$(describe_schedule '*/15' '*' '*' '*' '*')" "describe every 15 minutes"
+assert_equals "elke minuut" "$(describe_schedule '*' '*' '*' '*' '*')" "describe every minute"
+assert_equals "elk uur op :15" "$(describe_schedule 15 '*' '*' '*' '*')" "describe hourly at :15"
+assert_equals "op dag 1 van de maand om 00:00" "$(describe_schedule 0 0 1 '*' '*')" "describe monthly on day 1"
+assert_equals "elke werkdag om 09:00" "$(describe_schedule 0 9 '*' '*' '1-5')" "describe weekdays 09:00"
+assert_equals "elk weekend om 10:00" "$(describe_schedule 0 10 '*' '*' '0,6')" "describe weekend 10:00"
+
+# 9. Test get_job_label script extraction
+assert_equals "backup.sh" "$(get_job_label "bash -c '/root/scripts/backup.sh --all'")" "get_job_label bash -c script"
+assert_equals "disk-guard.sh" "$(get_job_label "sleep 30 && /usr/local/bin/disk-guard.sh")" "get_job_label sleep && script"
+assert_equals "sync.py" "$(get_job_label "python3 /opt/tools/sync.py --fast")" "get_job_label python3 script"
+assert_equals "healthcheck.sh" "$(get_job_label "FOO=bar /usr/local/bin/healthcheck.sh")" "get_job_label env assignment"
+assert_equals "remux.sh" "$(get_job_label "flock -n /tmp/job.lock /root/scripts/remux.sh")" "get_job_label flock script"
+
 echo "============================================================"
 echo -e "Summary: \033[0;32m$passed passed\033[0m, \033[0;31m$failed failed\033[0m"
 

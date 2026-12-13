@@ -65,13 +65,49 @@ get_job_label() {
     local cmd="$1"
     if [[ "$cmd" =~ cron-notify\.sh[[:space:]]+(--success[[:space:]]+)?([^[:space:]]+) ]]; then
         echo "${BASH_REMATCH[2]}"
+        return
     elif [[ "$cmd" =~ CRON_DIGEST_LABEL=([^[:space:]]+) ]]; then
         echo "cron-digest (${BASH_REMATCH[1]})"
-    else
-        local first_part
-        first_part=$(echo "$cmd" | awk '{print $1}')
-        basename "$first_part"
+        return
     fi
+
+    # Strip leading environment assignments (VAR=value ...)
+    local rest="$cmd"
+    while [[ "$rest" =~ ^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+(.+)$ ]]; do
+        rest="${BASH_REMATCH[1]}"
+    done
+
+    # Prefer the first script path in the command. This covers constructs
+    # like bash -c '/path/script.sh', sleep 30 && /path/script.sh,
+    # flock -n /tmp/x.lock /path/script.sh and python3 /path/script.py,
+    # where the first word alone ("bash", "sleep") says nothing.
+    local token
+    for token in $rest; do
+        token=${token//\"/}
+        token=${token//\'/}
+        token=${token%;}
+        case "$token" in
+            /*.sh|/*.py|/*.pl|/*.rb|/*.js)
+                basename "$token"
+                return
+                ;;
+        esac
+    done
+
+    # Interpreter with a script argument without extension
+    local first second
+    first=$(echo "$rest" | awk '{print $1}')
+    second=$(echo "$rest" | awk '{print $2}')
+    case "$(basename "$first")" in
+        bash|sh|zsh|python|python3|perl|ruby|node)
+            if [ -n "$second" ] && [ "$second" != "-c" ]; then
+                basename "$second"
+                return
+            fi
+            ;;
+    esac
+
+    basename "$first"
 }
 
 in_list() {
@@ -144,6 +180,79 @@ cronjob_runs_on_day() {
     return 1
 }
 
+# describe_schedule <min> <hour> <dom> <mon> <dow>
+# Human-readable Dutch description of a schedule, e.g. "elke maandag om
+# 04:30". Exotic schedules fall back to the raw cron expression.
+describe_schedule() {
+    local min="$1" hour="$2" dom="$3" mon="$4" dow="$5"
+    local days=("zondag" "maandag" "dinsdag" "woensdag" "donderdag" "vrijdag" "zaterdag" "zondag")
+    local months=("" "januari" "februari" "maart" "april" "mei" "juni" "juli" "augustus" "september" "oktober" "november" "december")
+
+    # Time part
+    local time_desc=""
+    if [ "$min" = "*" ] && [ "$hour" = "*" ]; then
+        time_desc="elke minuut"
+    elif [[ "$min" =~ ^\*/([0-9]+)$ ]] && [ "$hour" = "*" ]; then
+        time_desc="elke ${BASH_REMATCH[1]} minuten"
+    elif [ "$hour" = "*" ] && [[ "$min" =~ ^[0-9]+$ ]]; then
+        printf -v time_desc "elk uur op :%02d" "$min"
+    elif [[ "$min" =~ ^[0-9]+$ ]] && [[ "$hour" =~ ^[0-9]+$ ]]; then
+        printf -v time_desc "om %02d:%02d" "$hour" "$min"
+    elif [[ "$min" =~ ^[0-9]+$ ]] && [[ "$hour" =~ ^\*/([0-9]+)$ ]]; then
+        printf -v time_desc "elke %s uur op :%02d" "${BASH_REMATCH[1]}" "$min"
+    else
+        echo "$min $hour $dom $mon $dow"
+        return
+    fi
+
+    # Day part
+    local day_desc=""
+    if [ "$dom" = "*" ] && [ "$dow" = "*" ]; then
+        if [[ "$time_desc" == om* ]]; then
+            day_desc="elke dag "
+        fi
+    elif [ "$dom" = "*" ]; then
+        if [ "$dow" = "1-5" ]; then
+            day_desc="elke werkdag "
+        elif [ "$dow" = "0,6" ] || [ "$dow" = "6,0" ] || [ "$dow" = "6,7" ]; then
+            day_desc="elk weekend "
+        else
+            local names="" d
+            for d in $(expand_field "$dow" 7); do
+                [ "$d" -gt 7 ] && continue
+                case ", $names, " in
+                    *", ${days[$d]},"*) continue ;;
+                esac
+                if [ -z "$names" ]; then names="${days[$d]}"; else names="$names, ${days[$d]}"; fi
+            done
+            day_desc="elke $names "
+        fi
+    elif [ "$dow" = "*" ]; then
+        day_desc="op dag $dom van de maand "
+    else
+        # Both restricted: cron runs when either matches
+        local names="" d
+        for d in $(expand_field "$dow" 7); do
+            [ "$d" -gt 7 ] && continue
+            if [ -z "$names" ]; then names="${days[$d]}"; else names="$names, ${days[$d]}"; fi
+        done
+        day_desc="op dag $dom van de maand of op $names "
+    fi
+
+    # Month part
+    local month_desc=""
+    if [ "$mon" != "*" ]; then
+        local mnames="" m
+        for m in $(expand_field "$mon" 12); do
+            [ "$m" -lt 1 ] || [ "$m" -gt 12 ] && continue
+            if [ -z "$mnames" ]; then mnames="${months[$m]}"; else mnames="$mnames, ${months[$m]}"; fi
+        done
+        [ -n "$mnames" ] && month_desc=" in $mnames"
+    fi
+
+    echo "${day_desc}${time_desc}${month_desc}"
+}
+
 cron_timeline_week() {
     clear
     echo -e "${CYAN}==========================================${NC}"
@@ -183,7 +292,7 @@ cron_timeline_week() {
                 COUNT[$day]=$((COUNT[$day] + 1))
             done
         done
-    done < <(crontab -l 2>/dev/null | grep -v '^#' | grep -v '^$')
+    done < <(crontab_lines_normalized)
 
     for d in Mon Tue Wed Thu Fri Sat Sun; do
         local jobs=${COUNT[$d]}
@@ -281,7 +390,7 @@ cron_zoom_day() {
                     labels="$labels, $label"
                 fi
             fi
-        done < <(crontab -l 2>/dev/null | grep -v '^#' | grep -v '^$')
+        done < <(crontab_lines_normalized)
 
         local color
         if [ $count -ge 10 ]; then color="${RED}"
@@ -329,7 +438,7 @@ cron_month_view() {
     local crons=()
     while IFS= read -r line; do
         crons+=("$line")
-    done < <(crontab -l 2>/dev/null | grep -v '^#' | grep -v '^$')
+    done < <(crontab_lines_normalized)
 
     for d in $(seq 1 31); do
         if ! date -d "$year-$month-$d" >/dev/null 2>&1; then
@@ -468,15 +577,24 @@ def main():
     except Exception:
         crontab_lines = []
 
+    aliases = {'@hourly': '0 * * * *', '@daily': '0 0 * * *', '@midnight': '0 0 * * *',
+               '@weekly': '0 0 * * 0', '@monthly': '0 0 1 * *',
+               '@yearly': '0 0 1 1 *', '@annually': '0 0 1 1 *'}
     cronjobs = []
     for line in crontab_lines:
         line = line.strip()
         if not line or line.startswith('#'):
             continue
-        parts = line.split(None, 5)
-        if len(parts) < 6:
-            continue
-        min_f, hour_f, dom_f, mon_f, dow_f, cmd = parts
+        if line.startswith('@'):
+            alias, _, cmd = line.partition(' ')
+            if alias not in aliases or not cmd:
+                continue
+            min_f, hour_f, dom_f, mon_f, dow_f = aliases[alias].split()
+        else:
+            parts = line.split(None, 5)
+            if len(parts) < 6:
+                continue
+            min_f, hour_f, dom_f, mon_f, dow_f, cmd = parts
         if min_f == '*' or hour_f == '*':
             continue
         cronjobs.append((min_f, hour_f, dom_f, mon_f, dow_f))
@@ -591,6 +709,26 @@ is_cronjob() {
     done
     
     return 0
+}
+
+# crontab_lines_normalized
+# Active jobs as "min hour dom mon dow cmd" lines with @aliases expanded
+# to their schedule fields, so every view understands them. Comments,
+# disabled jobs, environment lines and @reboot (no schedule) are skipped.
+crontab_lines_normalized() {
+    local line fields
+    while IFS= read -r line; do
+        is_cronjob "$line" || continue
+        # Disabled jobs are stored as comments; views only show active ones.
+        [[ "$line" =~ ^[[:space:]]*# ]] && continue
+        if [[ "$line" =~ ^[[:space:]]*(@[a-zA-Z]+)[[:space:]]+(.+)$ ]]; then
+            fields=$(alias_to_fields "${BASH_REMATCH[1]}")
+            [ -z "$fields" ] && continue
+            echo "$fields ${BASH_REMATCH[2]}"
+        else
+            echo "$line"
+        fi
+    done < <(crontab -l 2>/dev/null)
 }
 
 cron_toggle() {
@@ -738,6 +876,12 @@ cron_edit() {
         echo -e "${YELLOW}              EDIT CRONJOB                ${NC}"
         echo -e "${CYAN}==========================================${NC}"
         echo -e "Current schedule: ${YELLOW}$schedule${NC}"
+        local sched_fields=($schedule)
+        if [ "${#sched_fields[@]}" -eq 5 ]; then
+            echo -e "                  ${BLUE}$(describe_schedule "${sched_fields[@]}")${NC}"
+        elif [ -n "$(alias_to_fields "$schedule")" ]; then
+            echo -e "                  ${BLUE}$(describe_schedule $(alias_to_fields "$schedule"))${NC}"
+        fi
         echo -e "Current command:  ${YELLOW}$command${NC}"
         echo -e "Current status:   $( [ "$is_disabled" = true ] && echo -e "${RED}UIT${NC}" || echo -e "${GREEN}AAN${NC}" )"
         echo -e "${CYAN}------------------------------------------${NC}"
@@ -775,7 +919,32 @@ cron_edit() {
 cron_view() {
     clear
     echo -e "${CYAN}--- Active Cronjobs in crontab ---${NC}"
-    crontab -l | grep -v '^#' | grep -v '^$'
+    echo ""
+    local line min hour dom mon dow cmd
+    while IFS= read -r line; do
+        is_cronjob "$line" || continue
+        if [[ "$line" =~ ^[[:space:]]*(@[a-zA-Z]+)[[:space:]]+(.+)$ ]]; then
+            local alias="${BASH_REMATCH[1]}" fields
+            cmd="${BASH_REMATCH[2]}"
+            fields=$(alias_to_fields "$alias")
+            if [ -n "$fields" ]; then
+                read -r min hour dom mon dow <<< "$fields"
+                printf "  %-28s %s ${BLUE}(%s)${NC}\n" \
+                    "$(get_job_label "$cmd")" \
+                    "$(describe_schedule "$min" "$hour" "$dom" "$mon" "$dow")" \
+                    "$alias"
+            else
+                printf "  %-28s %s ${BLUE}(%s)${NC}\n" \
+                    "$(get_job_label "$cmd")" "bij opstarten" "$alias"
+            fi
+        else
+            read -r min hour dom mon dow cmd <<< "$line"
+            printf "  %-28s %s ${BLUE}(%s)${NC}\n" \
+                "$(get_job_label "$cmd")" \
+                "$(describe_schedule "$min" "$hour" "$dom" "$mon" "$dow")" \
+                "$min $hour $dom $mon $dow"
+        fi
+    done < <(crontab -l 2>/dev/null | grep -v '^#' | grep -v '^$')
     echo ""
     read -p "Press Enter to return."
 }
@@ -1099,21 +1268,30 @@ except Exception:
     print("Error: Could not read crontab.")
     sys.exit(1)
 
+aliases = {'@hourly': '0 * * * *', '@daily': '0 0 * * *', '@midnight': '0 0 * * *',
+           '@weekly': '0 0 * * 0', '@monthly': '0 0 1 * *',
+           '@yearly': '0 0 1 1 *', '@annually': '0 0 1 1 *'}
 jobs = []
 for line in crontab_lines:
     line = line.strip()
     if not line or line.startswith('#'):
         continue
-    parts = line.split(None, 5)
-    if len(parts) < 6:
-        continue
+    if line.startswith('@'):
+        alias, _, cmd = line.partition(' ')
+        if alias not in aliases or not cmd:
+            continue
+        fields = aliases[alias].split() + [cmd]
+    else:
+        fields = line.split(None, 5)
+        if len(fields) < 6:
+            continue
     jobs.append({
-        'min': parts[0],
-        'hour': parts[1],
-        'dom': parts[2],
-        'mon': parts[3],
-        'dow': parts[4],
-        'cmd': parts[5],
+        'min': fields[0],
+        'hour': fields[1],
+        'dom': fields[2],
+        'mon': fields[3],
+        'dow': fields[4],
+        'cmd': fields[5],
         'raw': line
     })
 
@@ -1314,13 +1492,16 @@ format_epoch() {
     date -d "@$1" '+%a %d %b %H:%M' 2>/dev/null || date -r "$1" '+%a %d %b %H:%M'
 }
 
-# cron_next_agenda [count] [interactive]
+# cron_next_agenda [count] [interactive] [per_job]
 # Chronological agenda of the next <count> runs across all active jobs.
+# With per_job=1 each job appears once (its next run), sorted by time,
+# so every-minute jobs do not crowd out the rest.
 # Interactive mode (default) clears the screen and waits for Enter;
 # non-interactive mode (used by --next) just prints, for scripting.
 cron_next_agenda() {
     local count="${1:-20}"
     local interactive="${2:-1}"
+    local per_job="${3:-0}"
     local now
     now=$(date +%s)
 
@@ -1349,11 +1530,11 @@ cron_next_agenda() {
             fields=$(alias_to_fields "$alias")
             [ -z "$fields" ] && continue
             read -r min hour dom mon dow <<< "$fields"
-            sched="$alias"
+            sched="$(describe_schedule "$min" "$hour" "$dom" "$mon" "$dow")"
         else
             read -r min hour dom mon dow cmd <<< "$line"
             label=$(get_job_label "$cmd")
-            sched="$min $hour $dom $mon $dow"
+            sched="$(describe_schedule "$min" "$hour" "$dom" "$mon" "$dow")"
         fi
         next=$(next_run_epoch "$min" "$hour" "$dom" "$mon" "$dow" "$now")
         [ -z "$next" ] && continue
@@ -1382,6 +1563,14 @@ cron_next_agenda() {
                 "${job_labels[$best]}" \
                 "${job_sched[$best]}"
             shown=$((shown + 1))
+            if [ "$per_job" = "1" ]; then
+                unset 'job_fields[best]' 'job_labels[best]' 'job_sched[best]' 'job_next[best]'
+                job_fields=("${job_fields[@]}")
+                job_labels=("${job_labels[@]}")
+                job_sched=("${job_sched[@]}")
+                job_next=("${job_next[@]}")
+                continue
+            fi
             read -r min hour dom mon dow <<< "${job_fields[$best]}"
             next=$(next_run_epoch "$min" "$hour" "$dom" "$mon" "$dow" "${job_next[$best]}")
             if [ -z "$next" ]; then
@@ -1420,7 +1609,9 @@ show_help() {
     echo -e "  -h, --help      Show this help message and exit"
     echo -e "  -v, --version   Show version information and exit"
     echo -e "  -d, --doctor    Run environment health diagnostics"
-    echo -e "  -n, --next [N]  Show the next N upcoming runs (default 20) and exit"
+    echo -e "  -n, --next [N] [--per-job]"
+    echo -e "                  Show the next N upcoming runs (default 20) and exit;"
+    echo -e "                  --per-job shows each job once, sorted by next run"
     echo ""
     echo -e "Interactive Menu:"
     echo -e "  Run without any arguments to start the interactive TUI menu."
@@ -1512,7 +1703,17 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
             exit 0
             ;;
         -n|--next)
-            cron_next_agenda "${2:-20}" 0
+            NEXT_COUNT=20
+            NEXT_PER_JOB=0
+            shift
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --per-job) NEXT_PER_JOB=1 ;;
+                    [0-9]*) NEXT_COUNT="$1" ;;
+                esac
+                shift
+            done
+            cron_next_agenda "$NEXT_COUNT" 0 "$NEXT_PER_JOB"
             exit 0
             ;;
         "")
@@ -1575,7 +1776,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
             m|M) cron_month_view ;;
             j|J) cron_year_view ;;
             c|C) cron_conflict_detection ;;
-            n|N) cron_next_agenda ;;
+            n|N) cron_next_agenda 20 1 1 ;;
             0) echo "Goodbye!"; exit 0 ;;
             *) echo -e "${RED}Invalid choice!${NC}"; sleep 1 ;;
         esac

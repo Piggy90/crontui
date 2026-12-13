@@ -10,7 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.2.2-dev] - 2026-12-13
 
 ### Added
-- Work in progress for next release.
+- **Human schedule text**: `describe_schedule` explains a schedule in Dutch ("elke maandag om 04:30", "elke 15 minuten"). Shown in the job list, the edit screen and the next-runs agenda.
+- **Smarter job labels**: the label is the script path inside the command, so `bash -c '.../metrics.sh'`, `sleep 30 && ...`, `flock` and `python3 script.py` no longer show up as "bash" or "sleep".
+- **Aliases in every view**: `@daily`, `@weekly` and the other aliases count in the week, day, month and year views and in conflict detection.
+- **One line per job**: menu `n` and `crontui --next --per-job` list each job once, so every-minute jobs do not fill the agenda. `crontui --next` still lists repeated runs.
 
 ## [1.2.1] - 2026-12-13
 

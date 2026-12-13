@@ -110,7 +110,9 @@ Options:
   -h, --help      Show this help message and exit
   -v, --version   Show version information and exit
   -d, --doctor    Run environment health diagnostics
-  -n, --next [N]  Show the next N upcoming runs (default 20) and exit
+  -n, --next [N] [--per-job]
+                  Show the next N upcoming runs (default 20) and exit.
+                  --per-job shows each job once, sorted by its next run.
 ```
 
 ### Environment Doctor (`crontui --doctor`)

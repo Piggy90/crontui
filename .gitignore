@@ -10,5 +10,6 @@ dist/
 *.deb
 *.tar.gz
 ROADMAP.md
+verbeterlijst-crontui.md
 .github_token
 
