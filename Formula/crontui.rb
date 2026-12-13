@@ -1,8 +1,8 @@
 class Crontui < Formula
   desc "Terminal-based visualizer and manager for cronjobs"
   homepage "https://github.com/Piggy90/crontui"
-  url "https://github.com/Piggy90/crontui/archive/refs/tags/v1.2.0.tar.gz"
-  sha256 "a0e1d58ada6042a61be4a03d39674a868a49a381d1fab6fa80213b63770dd017"
+  url "https://github.com/Piggy90/crontui/archive/refs/tags/v1.2.1.tar.gz"
+  sha256 "57cbd525fbd6cda781a583b137f4d11a010a73d534768cdaf6caaf258ae86b94"
   license "MIT"
 
   depends_on "python"
