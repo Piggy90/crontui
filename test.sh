@@ -140,7 +140,25 @@ case "$(failed_mark backup)" in
     *) assert_equals "mark" "no mark" "failed_mark marks failed job" ;;
 esac
 assert_equals "" "$(failed_mark healthcheck)" "failed_mark silent for ok job"
+# Numeric exit codes, as stored by cron-notify (0 = ok, anything else = fail)
+printf '2026-12-13 05:00\twacht\t0\t0s\t0\n' > "$DIGEST_FILE"
+printf '2026-12-13 05:01\tjob\t1\t1s\t0\n' >> "$DIGEST_FILE"
+load_digest_status
+assert_equals "ok" "${DIGEST_STATUS[wacht]}" "digest exit code 0 -> ok"
+assert_equals "fail" "${DIGEST_STATUS[job]}" "digest exit code 1 -> fail"
 rm -rf "$TEST_TMP"
+
+# 12. Test shift_time (planner)
+assert_equals "30 3" "$(shift_time 0 3 30)" "shift 03:00 +30m -> 03:30"
+assert_equals "45 2" "$(shift_time 0 3 -15)" "shift 03:00 -15m -> 02:45"
+assert_equals "15 0" "$(shift_time 45 23 30)" "shift 23:45 +30m wraps to 00:15"
+assert_equals "45 23" "$(shift_time 15 0 -30)" "shift 00:15 -30m wraps to 23:45"
+assert_equals "" "$(shift_time '*/5' '*' 30)" "shift refuses non-fixed schedule"
+
+# 13. Test job_script_path
+assert_equals "/root/scripts/backup.sh" "$(job_script_path "bash -c '/root/scripts/backup.sh --all'")" "script path from bash -c"
+assert_equals "/usr/local/bin/disk-guard.sh" "$(job_script_path "sleep 30 && /usr/local/bin/disk-guard.sh")" "script path after sleep"
+assert_equals "" "$(job_script_path "echo hello")" "no script path in plain command"
 
 echo "============================================================"
 echo -e "Summary: \033[0;32m$passed passed\033[0m, \033[0;31m$failed failed\033[0m"

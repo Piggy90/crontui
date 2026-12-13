@@ -56,6 +56,12 @@ A calendar representation (rendered in standard 3x4 columns for the yearly view)
 - **Health & Logs**: Easily check service status (cron/crond), task count, view syslogs via `journalctl`, and view custom task logs if available.
 - **Undo**: Every add, edit, remove and toggle keeps a timestamped crontab backup. Menu `u` restores one, and backs up the current crontab first.
 - **Failed runs**: With a digest file, the job list and the next-runs agenda mark a job whose latest run failed.
+- **Next Runs Agenda**: Menu `n` (or `crontui --next`) shows upcoming executions in chronological order with relative times, human-readable schedules ("elke maandag om 04:30") and smart job labels. `--per-job` shows each job once, `--filter TERM` narrows by label, `--live` refreshes every 30 seconds.
+- **Diff Preview**: Add, edit, remove, toggle and shift all show a -/+ diff and ask for confirmation before anything is written.
+- **Shift Planner**: Menu `s` shifts a fixed-time job by N minutes, e.g. to resolve a conflict.
+- **systemd Timers**: Menu `t` (or `crontui --timers`) shows systemd timers alongside your cronjobs.
+- **JSON Export**: `crontui --json` exports all jobs (label, schedule, description, next run, last status) for dashboards and scripts.
+- **Doctor Checks**: `--doctor` also flags duplicate job lines and job scripts that are missing or not executable.
 
 ---
 
@@ -83,7 +89,7 @@ Download or build a `.deb` package for native package management:
    ```
 2. Install the package:
    ```bash
-   sudo dpkg -i crontui_1.0.0_all.deb
+   sudo dpkg -i crontui_<version>_all.deb
    ```
 
 ### Manual Installation
@@ -112,9 +118,13 @@ Options:
   -h, --help      Show this help message and exit
   -v, --version   Show version information and exit
   -d, --doctor    Run environment health diagnostics
-  -n, --next [N] [--per-job]
+  -n, --next [N] [--per-job] [--filter TERM]
                   Show the next N upcoming runs (default 20) and exit.
                   --per-job shows each job once, sorted by its next run.
+                  --filter only shows jobs whose label contains TERM.
+  --json          Export all jobs as JSON (label, schedule, next run)
+  --timers        Show systemd timers and exit
+  --live          Live agenda, refreshing every 30s (Ctrl-C stops)
 ```
 
 ### Environment Doctor (`crontui --doctor`)
@@ -202,13 +212,13 @@ Summary: 13 passed, 0 failed
 We are continuously improving `CronTUI`. Here is our planned roadmap:
 
 - [x] **Cron Conflict Detection**: Warn users if two memory-heavy or disk-heavy tasks overlap on the schedule.
-- [ ] **Command De-cluttering**: Simplified command view that extracts the actual script/task name (in progress).
+- [x] **Command De-cluttering**: Simplified command view that extracts the actual script/task name.
 - [ ] **Resource Clash Risk Estimation**: Automatically flag concurrent disk-heavy, CPU-heavy, or network-heavy tasks.
 - [ ] **Estimated Duration Overlaps**: Incorporate historical execution durations to find overlaps during run time, not just start time.
-- [ ] **Interactive Planner**: Allow users to safely shift conflicting jobs directly from the TUI.
-- [ ] **Live Mode**: Real-time auto-refresh of timelines and heatmaps as time passes.
-- [ ] **JSON Export**: Export the parsed schedule and active timelines to structured JSON files.
-- [ ] **TUI Filters**: Filter the week, month, and year views by specific search terms or commands.
+- [x] **Interactive Planner**: Allow users to safely shift conflicting jobs directly from the TUI (menu `s`).
+- [x] **Live Mode**: `crontui --live` refreshes the agenda every 30 seconds; the week timeline marks the current hour.
+- [x] **JSON Export**: `crontui --json` exports jobs with schedule, description, next run and last status.
+- [x] **TUI Filters**: `crontui --next --filter TERM` filters the agenda by job label.
 - [ ] **Plugin System**: Allow custom scripts to extend visual heatmaps or logging integrations.
 
 ---

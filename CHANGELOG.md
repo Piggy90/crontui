@@ -10,7 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.2.3-dev] - 2026-12-13
 
 ### Added
-- Work in progress for next release.
+- **Diff preview**: add, edit, remove, toggle and shift show a -/+ diff and ask for confirmation before writing the crontab.
+- **Shift planner**: menu `s` moves a fixed-time job by N minutes, with the same diff and backup. Day fields stay as they are, including across midnight.
+- **systemd timers**: menu `t` and `crontui --timers` list systemd timers next to the cronjobs.
+- **Live mode**: `crontui --live` refreshes the per-job agenda every 30 seconds. The week timeline marks the current hour with ◆.
+- **JSON export**: `crontui --json` prints every job with label, schedule, description, command, next run and last digest status.
+- **Agenda filter**: `crontui --next --filter TERM` keeps only jobs whose label contains TERM.
+- **Doctor checks**: `--doctor` warns about duplicate job lines and scripts that are missing or not executable.
+- **Numeric digest status**: an exit code in the digest counts too. `0` is ok, any other number is a failed run.
 
 ## [1.2.2] - 2026-12-13
 

@@ -12,6 +12,8 @@
 #    - Next runs agenda: chronological upcoming executions (--next).
 #    - Automatic crontab backup before every change, with undo restore.
 #    - Failed last runs (from the cron-digest) marked in overview/agenda.
+#    - Diff preview before changes, shift planner, systemd timers view,
+#      JSON export (--json) and live agenda (--live).
 # ==============================================================================
 
 # ANSI Color Codes
@@ -315,6 +317,10 @@ cron_timeline_week() {
         done
     done < <(crontab_lines_normalized)
 
+    local today now_hour
+    today=$(date +%a)
+    now_hour=$(date +%H | sed 's/^0//')
+    [ -z "$now_hour" ] && now_hour=0
     for d in Mon Tue Wed Thu Fri Sat Sun; do
         local jobs=${COUNT[$d]}
         local color
@@ -322,9 +328,17 @@ cron_timeline_week() {
         elif [ $jobs -ge 5 ]; then color="${YELLOW}"
         else color="${GREEN}"
         fi
-        
+
         local line="${WEEK[$d]}"
-        printf "%-3s  %b%s%b  (%2d jobs)\n" "$d" "$color" "${line//X/■}" "${NC}" "$jobs"
+        line="${line//X/■}"
+        if [ "$d" = "$today" ]; then
+            # Mark the current hour on today's row
+            line="${line:0:$now_hour}◆${line:$((now_hour+1))}"
+            printf "%-3s  %b%s%b  (%2d jobs)  ${CYAN}← now %s${NC}\n" \
+                "$d" "$color" "$line" "${NC}" "$jobs" "$(date '+%H:%M')"
+        else
+            printf "%-3s  %b%s%b  (%2d jobs)\n" "$d" "$color" "$line" "${NC}" "$jobs"
+        fi
     done
     
     echo ""
@@ -860,6 +874,8 @@ load_digest_status() {
         case "${status,,}" in
             *fail*|*error*|*✘*) DIGEST_STATUS["$task"]="fail" ;;
             *ok*|*success*|*✔*) DIGEST_STATUS["$task"]="ok" ;;
+            0) DIGEST_STATUS["$task"]="ok" ;;
+            [0-9]|[0-9][0-9]|[0-9][0-9][0-9]) DIGEST_STATUS["$task"]="fail" ;;
         esac
     done < "$DIGEST_FILE"
 }
@@ -935,10 +951,14 @@ cron_toggle() {
             echo -e "\nEnabling job..."
         fi
         
-        crontab_lines[$target_idx]="$new_line"
-        crontab_backup >/dev/null
-        printf "%s\n" "${crontab_lines[@]}" | crontab -
-        echo -e "${GREEN}✔ Cronjob state successfully toggled!${NC}"
+        if confirm_change "Toggle job" "$current_line" "$new_line"; then
+            crontab_lines[$target_idx]="$new_line"
+            crontab_backup >/dev/null
+            printf "%s\n" "${crontab_lines[@]}" | crontab -
+            echo -e "${GREEN}✔ Cronjob state successfully toggled!${NC}"
+        else
+            echo -e "${YELLOW}Cancelled, nothing changed.${NC}"
+        fi
     else
         echo -e "\n${RED}Invalid choice!${NC}"
     fi
@@ -1049,10 +1069,14 @@ cron_edit() {
             final_line="# $final_line"
         fi
         
-        crontab_lines[$target_idx]="$final_line"
-        crontab_backup >/dev/null
-        printf "%s\n" "${crontab_lines[@]}" | crontab -
-        echo -e "\n${GREEN}✔ Cronjob successfully updated!${NC}"
+        if confirm_change "Edit job" "${crontab_lines[$target_idx]}" "$final_line"; then
+            crontab_lines[$target_idx]="$final_line"
+            crontab_backup >/dev/null
+            printf "%s\n" "${crontab_lines[@]}" | crontab -
+            echo -e "\n${GREEN}✔ Cronjob successfully updated!${NC}"
+        else
+            echo -e "${YELLOW}Cancelled, nothing changed.${NC}"
+        fi
     else
         echo -e "\n${RED}Invalid choice!${NC}"
     fi
@@ -1110,9 +1134,13 @@ cron_add() {
     read -p "Command to execute: " command
     
     if [ -n "$schedule" ] && [ -n "$command" ]; then
-        crontab_backup >/dev/null
-        (crontab -l 2>/dev/null; echo "$schedule $command") | crontab -
-        echo -e "\n${GREEN}✔ Cronjob successfully added!${NC}"
+        if confirm_change "Add job" "" "$schedule $command"; then
+            crontab_backup >/dev/null
+            (crontab -l 2>/dev/null; echo "$schedule $command") | crontab -
+            echo -e "\n${GREEN}✔ Cronjob successfully added!${NC}"
+        else
+            echo -e "${YELLOW}Cancelled, nothing changed.${NC}"
+        fi
     else
         echo -e "\n${RED}Error: Schedule or command cannot be empty.${NC}"
     fi
@@ -1152,9 +1180,13 @@ cron_remove() {
         return
     elif [[ "$num" =~ ^[1-9][0-9]*$ ]] && [ "$num" -le "$num_crons" ]; then
         local target_line="${crons[$((num-1))]}"
-        crontab_backup >/dev/null
-        crontab -l 2>/dev/null | grep -F -v "$target_line" | crontab -
-        echo -e "\n${GREEN}✔ Cronjob successfully removed!${NC}"
+        if confirm_change "Remove job" "$target_line" ""; then
+            crontab_backup >/dev/null
+            crontab -l 2>/dev/null | grep -F -v "$target_line" | crontab -
+            echo -e "\n${GREEN}✔ Cronjob successfully removed!${NC}"
+        else
+            echo -e "${YELLOW}Cancelled, nothing changed.${NC}"
+        fi
     else
         echo -e "\n${RED}Invalid choice!${NC}"
     fi
@@ -1643,16 +1675,18 @@ format_epoch() {
     date -d "@$1" '+%a %d %b %H:%M' 2>/dev/null || date -r "$1" '+%a %d %b %H:%M'
 }
 
-# cron_next_agenda [count] [interactive] [per_job]
+# cron_next_agenda [count] [interactive] [per_job] [filter]
 # Chronological agenda of the next <count> runs across all active jobs.
 # With per_job=1 each job appears once (its next run), sorted by time,
 # so every-minute jobs do not crowd out the rest.
+# With filter set, only jobs whose label contains it (case-insensitive).
 # Interactive mode (default) clears the screen and waits for Enter;
 # non-interactive mode (used by --next) just prints, for scripting.
 cron_next_agenda() {
     local count="${1:-20}"
     local interactive="${2:-1}"
     local per_job="${3:-0}"
+    local filter="${4:-}"
     local now
     now=$(date +%s)
 
@@ -1687,6 +1721,12 @@ cron_next_agenda() {
             read -r min hour dom mon dow cmd <<< "$line"
             label=$(get_job_label "$cmd")
             sched="$(describe_schedule "$min" "$hour" "$dom" "$mon" "$dow")"
+        fi
+        if [ -n "$filter" ]; then
+            case "${label,,}" in
+                *"${filter,,}"*) ;;
+                *) continue ;;
+            esac
         fi
         next=$(next_run_epoch "$min" "$hour" "$dom" "$mon" "$dow" "$now")
         [ -z "$next" ] && continue
@@ -1752,6 +1792,249 @@ cron_next_agenda() {
     fi
 }
 
+# ------------------------------------------------------------------------------
+# Diff preview, planner, timers, JSON export, live mode
+# ------------------------------------------------------------------------------
+
+# confirm_change <title> <old_line> <new_line>
+# Shows a -/+ diff preview and asks for confirmation.
+# Empty old_line = addition, empty new_line = removal.
+# Returns 0 when confirmed, 1 when cancelled.
+confirm_change() {
+    local title="$1" old_line="$2" new_line="$3"
+    echo ""
+    echo -e "${CYAN}--- $title ---${NC}"
+    [ -n "$old_line" ] && echo -e "${RED}- $old_line${NC}"
+    [ -n "$new_line" ] && echo -e "${GREEN}+ $new_line${NC}"
+    local answer
+    read -p "Apply this change? [y/N] " answer
+    [[ "$answer" =~ ^[yY] ]]
+}
+
+# job_script_path <cmd>
+# Echoes the first script path in a command, or nothing.
+job_script_path() {
+    local token
+    for token in $1; do
+        token=${token//\"/}
+        token=${token//\'/}
+        token=${token%;}
+        case "$token" in
+            /*.sh|/*.py|/*.pl|/*.rb|/*.js)
+                echo "$token"
+                return
+                ;;
+        esac
+    done
+}
+
+# shift_time <min> <hour> <delta_minutes>
+# Echoes "min hour" shifted by delta (wrapping around midnight),
+# or nothing when min/hour are not fixed numbers.
+shift_time() {
+    local min="$1" hour="$2" delta="$3"
+    [[ "$min" =~ ^[0-9]+$ ]] && [[ "$hour" =~ ^[0-9]+$ ]] && [[ "$delta" =~ ^-?[0-9]+$ ]] || return 1
+    local total=$(( (hour * 60 + min + delta) % 1440 ))
+    [ "$total" -lt 0 ] && total=$((total + 1440))
+    echo "$((total % 60)) $((total / 60))"
+}
+
+# cron_shift
+# Interactive planner: shift a job with a fixed time by N minutes,
+# e.g. to resolve a conflict found by the conflict checker.
+# Note: day fields (dom/dow) stay unchanged, also across midnight.
+cron_shift() {
+    clear
+    echo -e "${CYAN}==========================================${NC}"
+    echo -e "${YELLOW}        SHIFT JOB (PLANNER)               ${NC}"
+    echo -e "${CYAN}==========================================${NC}"
+
+    local crontab_lines=()
+    while IFS= read -r line; do
+        crontab_lines+=("$line")
+    done < <(crontab -l 2>/dev/null)
+
+    local job_indices=()
+    local i=1
+    for idx in "${!crontab_lines[@]}"; do
+        local line="${crontab_lines[$idx]}"
+        if is_cronjob "$line" && [[ ! "$line" =~ ^[[:space:]]*# ]]; then
+            job_indices+=("$idx")
+            local min hour dom mon dow cmd
+            if [[ "$line" =~ ^[[:space:]]*(@[a-zA-Z]+)[[:space:]]+(.+)$ ]]; then
+                printf "  %2d) %s  ${BLUE}(%s)${NC}\n" $i \
+                    "$(get_job_label "${BASH_REMATCH[2]}")" "${BASH_REMATCH[1]}"
+            else
+                read -r min hour dom mon dow cmd <<< "$line"
+                printf "  %2d) %s  ${BLUE}(%s)${NC}\n" $i \
+                    "$(get_job_label "$cmd")" \
+                    "$(describe_schedule "$min" "$hour" "$dom" "$mon" "$dow")"
+            fi
+            ((i++))
+        fi
+    done
+
+    local num_jobs=${#job_indices[@]}
+    if [ $num_jobs -eq 0 ]; then
+        echo -e "${YELLOW}No active cronjobs found.${NC}"
+        echo ""
+        read -p "Press Enter to continue."
+        return
+    fi
+
+    echo ""
+    echo -e "   0) Cancel"
+    echo -e "${CYAN}==========================================${NC}"
+    local num
+    read -p "Choose a job number to shift: " num
+    if [ "$num" = "0" ] || [ -z "$num" ]; then
+        return
+    elif ! [[ "$num" =~ ^[1-9][0-9]*$ ]] || [ "$num" -gt "$num_jobs" ]; then
+        echo -e "\n${RED}Invalid choice!${NC}"
+        read -p "Press Enter to continue."
+        return
+    fi
+
+    local target_idx="${job_indices[$((num-1))]}"
+    local current_line="${crontab_lines[$target_idx]}"
+    local min hour dom mon dow cmd
+    read -r min hour dom mon dow cmd <<< "$current_line"
+    if ! [[ "$min" =~ ^[0-9]+$ ]] || ! [[ "$hour" =~ ^[0-9]+$ ]]; then
+        echo -e "\n${YELLOW}Only jobs with a fixed time can be shifted (this one: $min $hour).${NC}"
+        read -p "Press Enter to continue."
+        return
+    fi
+
+    local delta
+    read -p "Shift by how many minutes? (e.g. 30 or -15): " delta
+    local shifted
+    shifted=$(shift_time "$min" "$hour" "$delta")
+    if [ -z "$shifted" ]; then
+        echo -e "\n${RED}Invalid shift: $delta${NC}"
+        read -p "Press Enter to continue."
+        return
+    fi
+    local new_min new_hour
+    read -r new_min new_hour <<< "$shifted"
+    local new_line="$new_min $new_hour $dom $mon $dow $cmd"
+
+    if confirm_change "Shift job" "$current_line" "$new_line"; then
+        crontab_lines[$target_idx]="$new_line"
+        crontab_backup >/dev/null
+        printf "%s\n" "${crontab_lines[@]}" | crontab -
+        echo -e "${GREEN}✔ Job shifted: $(describe_schedule "$new_min" "$new_hour" "$dom" "$mon" "$dow").${NC}"
+    else
+        echo -e "${YELLOW}Cancelled, nothing changed.${NC}"
+    fi
+    read -p "Press Enter to continue."
+}
+
+# cron_timers [interactive]
+# Shows systemd timers alongside cron, for systems where half the
+# scheduled work no longer runs through cron.
+cron_timers() {
+    local interactive="${1:-1}"
+    if [ "$interactive" = "1" ]; then
+        clear
+        echo -e "${CYAN}==========================================${NC}"
+        echo -e "${YELLOW}           SYSTEMD TIMERS                 ${NC}"
+        echo -e "${CYAN}==========================================${NC}"
+        echo ""
+    fi
+    if ! command -v systemctl >/dev/null 2>&1; then
+        echo -e "${YELLOW}systemctl not available on this system.${NC}"
+    else
+        local out
+        out=$(systemctl list-timers --all --no-pager 2>/dev/null)
+        if [ -z "$out" ]; then
+            echo -e "${YELLOW}No systemd timers found (or systemd not running).${NC}"
+        else
+            echo "$out"
+        fi
+    fi
+    if [ "$interactive" = "1" ]; then
+        echo ""
+        read -p "Press Enter to return."
+    fi
+}
+
+# cron_json
+# Machine-readable export of all active jobs, sorted by next run,
+# for other tooling (dashboards, monitoring, scripts).
+cron_json() {
+    load_digest_status
+    local now
+    now=$(date +%s)
+    {
+        local line min hour dom mon dow cmd label next
+        while IFS= read -r line; do
+            is_cronjob "$line" || continue
+            if [[ "$line" =~ ^[[:space:]]*(@[a-zA-Z]+)[[:space:]]+(.+)$ ]]; then
+                local alias="${BASH_REMATCH[1]}" fields
+                cmd="${BASH_REMATCH[2]}"
+                label=$(get_job_label "$cmd")
+                fields=$(alias_to_fields "$alias")
+                if [ -n "$fields" ]; then
+                    read -r min hour dom mon dow <<< "$fields"
+                    next=$(next_run_epoch "$min" "$hour" "$dom" "$mon" "$dow" "$now")
+                    printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' \
+                        "$label" "$alias" \
+                        "$(describe_schedule "$min" "$hour" "$dom" "$mon" "$dow")" \
+                        "$cmd" "${next:-}" "${DIGEST_STATUS[$label]:-}"
+                else
+                    printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' \
+                        "$label" "$alias" "bij opstarten" \
+                        "$cmd" "" "${DIGEST_STATUS[$label]:-}"
+                fi
+            else
+                read -r min hour dom mon dow cmd <<< "$line"
+                label=$(get_job_label "$cmd")
+                next=$(next_run_epoch "$min" "$hour" "$dom" "$mon" "$dow" "$now")
+                printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' \
+                    "$label" "$min $hour $dom $mon $dow" \
+                    "$(describe_schedule "$min" "$hour" "$dom" "$mon" "$dow")" \
+                    "$cmd" "${next:-}" "${DIGEST_STATUS[$label]:-}"
+            fi
+        done < <(crontab -l 2>/dev/null | grep -v '^#' | grep -v '^$')
+    } | python3 -c '
+import sys, json
+from datetime import datetime, timezone
+jobs = []
+for line in sys.stdin:
+    parts = line.rstrip("\n").split("\x1f")
+    if len(parts) != 6:
+        continue
+    label, schedule, desc, cmd, nxt, status = parts
+    jobs.append({
+        "label": label,
+        "schedule": schedule,
+        "description": desc,
+        "command": cmd,
+        "last_status": status or None,
+        "next_run_epoch": int(nxt) if nxt else None,
+        "next_run": datetime.fromtimestamp(int(nxt), timezone.utc).isoformat() if nxt else None,
+    })
+jobs.sort(key=lambda j: (j["next_run_epoch"] is None, j["next_run_epoch"] or 0))
+print(json.dumps({"jobs": jobs}, indent=2, ensure_ascii=False))
+'
+}
+
+# cron_live
+# Live mode: refresh the per-job agenda every 30 seconds (Ctrl-C stops).
+cron_live() {
+    while true; do
+        clear
+        echo -e "${CYAN}==========================================${NC}"
+        echo -e "${YELLOW}        NEXT RUNS - LIVE $(date '+%H:%M:%S')        ${NC}"
+        echo -e "${CYAN}==========================================${NC}"
+        echo ""
+        cron_next_agenda 15 0 1
+        echo ""
+        echo -e "${BLUE}Refreshing every 30s. Ctrl-C to stop.${NC}"
+        sleep 30
+    done
+}
+
 show_help() {
     echo -e "${YELLOW}CronTUI - Terminal-based visualizer and manager for cronjobs.${NC}"
     echo ""
@@ -1762,9 +2045,13 @@ show_help() {
     echo -e "  -h, --help      Show this help message and exit"
     echo -e "  -v, --version   Show version information and exit"
     echo -e "  -d, --doctor    Run environment health diagnostics"
-    echo -e "  -n, --next [N] [--per-job]"
+    echo -e "  -n, --next [N] [--per-job] [--filter TERM]"
     echo -e "                  Show the next N upcoming runs (default 20) and exit;"
-    echo -e "                  --per-job shows each job once, sorted by next run"
+    echo -e "                  --per-job shows each job once, sorted by next run;"
+    echo -e "                  --filter only shows jobs whose label contains TERM"
+    echo -e "  --json          Export all jobs as JSON (label, schedule, next run)"
+    echo -e "  --timers        Show systemd timers and exit"
+    echo -e "  --live          Live agenda, refreshing every 30s (Ctrl-C stops)"
     echo ""
     echo -e "Interactive Menu:"
     echo -e "  Run without any arguments to start the interactive TUI menu."
@@ -1830,6 +2117,44 @@ run_doctor() {
         echo -e "${YELLOW}INFO (Not found, digest menu option will be hidden)${NC}"
     fi
 
+    # 6. Check for duplicate job lines
+    echo -n "Checking for duplicate jobs... "
+    local dupes
+    dupes=$(crontab_lines_normalized | sort | uniq -d)
+    if [ -z "$dupes" ]; then
+        echo -e "${GREEN}OK (None)${NC}"
+    else
+        echo -e "${YELLOW}WARNING (Duplicate lines found)${NC}"
+        while IFS= read -r dupe; do
+            echo -e "  ${YELLOW}dup:${NC} $dupe"
+        done <<< "$dupes"
+        ((warnings++))
+    fi
+
+    # 7. Check that job scripts exist and are executable
+    echo -n "Checking job scripts... "
+    local script_problems=0
+    local line min hour dom mon dow cmd script
+    while IFS= read -r line; do
+        read -r min hour dom mon dow cmd <<< "$line"
+        script=$(job_script_path "$cmd")
+        [ -z "$script" ] && continue
+        if [ ! -e "$script" ]; then
+            if [ $script_problems -eq 0 ]; then echo ""; fi
+            echo -e "  ${RED}missing:${NC} $script"
+            ((script_problems++))
+        elif [ ! -x "$script" ]; then
+            if [ $script_problems -eq 0 ]; then echo ""; fi
+            echo -e "  ${YELLOW}not executable:${NC} $script"
+            ((script_problems++))
+        fi
+    done < <(crontab_lines_normalized)
+    if [ $script_problems -eq 0 ]; then
+        echo -e "${GREEN}OK (All scripts exist and are executable)${NC}"
+    else
+        ((warnings += script_problems))
+    fi
+
     echo ""
     echo -e "${CYAN}Summary:${NC} $errors error(s), $warnings warning(s)"
     if [ $errors -eq 0 ]; then
@@ -1858,15 +2183,29 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
         -n|--next)
             NEXT_COUNT=20
             NEXT_PER_JOB=0
+            NEXT_FILTER=""
             shift
             while [ $# -gt 0 ]; do
                 case "$1" in
                     --per-job) NEXT_PER_JOB=1 ;;
+                    --filter) shift; NEXT_FILTER="${1:-}" ;;
                     [0-9]*) NEXT_COUNT="$1" ;;
                 esac
                 shift
             done
-            cron_next_agenda "$NEXT_COUNT" 0 "$NEXT_PER_JOB"
+            cron_next_agenda "$NEXT_COUNT" 0 "$NEXT_PER_JOB" "$NEXT_FILTER"
+            exit 0
+            ;;
+        --json)
+            cron_json
+            exit 0
+            ;;
+        --timers)
+            cron_timers 0
+            exit 0
+            ;;
+        --live)
+            cron_live
             exit 0
             ;;
         "")
@@ -1903,6 +2242,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
         echo -e "  c) Check for Cron Conflicts"
         echo -e "  n) Next runs agenda"
         echo -e "  u) Undo last change (restore backup)"
+        echo -e "  s) Shift job (planner)"
+        echo -e "  t) systemd timers"
         echo -e ""
         echo -e "  0) Exit"
         echo -e "${CYAN}==========================================${NC}"
@@ -1932,6 +2273,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
             c|C) cron_conflict_detection ;;
             n|N) cron_next_agenda 20 1 1 ;;
             u|U) cron_undo ;;
+            s|S) cron_shift ;;
+            t|T) cron_timers ;;
             0) echo "Goodbye!"; exit 0 ;;
             *) echo -e "${RED}Invalid choice!${NC}"; sleep 1 ;;
         esac
