@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [1.2.3-dev] - 2026-12-13
+## [1.2.3] - 2026-12-13
 
 ### Added
 - **Diff preview**: add, edit, remove, toggle and shift show a -/+ diff and ask for confirmation before writing the crontab.
