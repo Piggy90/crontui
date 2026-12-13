@@ -52,6 +52,41 @@ assert_equals "multicloud-sync" "$(get_job_label "/usr/local/bin/cron-notify.sh 
 assert_equals "cron-digest (Lab)" "$(get_job_label "CRON_DIGEST_LABEL=Lab /usr/local/bin/cron-digest.sh")" "get_job_label with CRON_DIGEST_LABEL"
 assert_equals "backup.sh" "$(get_job_label "/root/scripts/backup.sh --all")" "get_job_label fallback to basename"
 
+# 5. Test is_cronjob
+is_cronjob "0 */6 * * * /usr/local/bin/cron-notify.sh"
+assert_equals "0" "$?" "is_cronjob on active job -> true (0)"
+
+is_cronjob "# 0 */6 * * * /usr/local/bin/cron-notify.sh"
+assert_equals "0" "$?" "is_cronjob on disabled job -> true (0)"
+
+is_cronjob "# disabled 2026-05-20: migratie voltooid"
+assert_equals "1" "$?" "is_cronjob on plain comment -> false (1)"
+
+is_cronjob "@daily /root/scripts/backup.sh"
+assert_equals "0" "$?" "is_cronjob on special @daily syntax -> true (0)"
+
+is_cronjob "# @reboot /root/scripts/backup.sh"
+assert_equals "0" "$?" "is_cronjob on disabled @reboot syntax -> true (0)"
+
+is_cronjob ""
+assert_equals "1" "$?" "is_cronjob on empty string -> false (1)"
+
+# 6. Test next_run_epoch (fixed "now": Sun 2026-12-13 22:00 UTC)
+NOW=1797199200
+assert_equals "1797217200" "$(TZ=UTC next_run_epoch 0 3 '*' '*' '*' $NOW)" "next_run daily 03:00 -> tomorrow 03:00"
+assert_equals "1797199260" "$(TZ=UTC next_run_epoch '*' '*' '*' '*' '*' $NOW)" "next_run every minute -> next minute"
+assert_equals "1797222600" "$(TZ=UTC next_run_epoch 30 4 '*' '*' 1 $NOW)" "next_run Mon 04:30 -> tomorrow"
+assert_equals "1797206400" "$(TZ=UTC next_run_epoch 0 0 1 '*' 1 $NOW)" "next_run DOM/DOW OR -> Monday before the 1st"
+assert_equals "1835395200" "$(TZ=UTC next_run_epoch 0 0 29 2 '*' $NOW)" "next_run Feb 29 -> leap year 2028"
+assert_equals "1797200100" "$(TZ=UTC next_run_epoch '*/15' '*' '*' '*' '*' $NOW)" "next_run step */15 -> 22:15"
+assert_equals "1797201000" "$(TZ=UTC next_run_epoch '0,30' '*' '*' '*' '*' $NOW)" "next_run list 0,30 -> 22:30"
+assert_equals "1798761600" "$(TZ=UTC next_run_epoch 0 0 1 1 '*' $NOW)" "next_run yearly Jan 1 -> 2027"
+
+# 7. Test alias_to_fields
+assert_equals "0 0 * * *" "$(alias_to_fields @daily)" "alias @daily -> 0 0 * * *"
+assert_equals "0 * * * *" "$(alias_to_fields @hourly)" "alias @hourly -> 0 * * * *"
+assert_equals "" "$(alias_to_fields @reboot)" "alias @reboot -> no schedule"
+
 echo "============================================================"
 echo -e "Summary: \033[0;32m$passed passed\033[0m, \033[0;31m$failed failed\033[0m"
 

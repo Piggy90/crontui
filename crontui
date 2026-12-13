@@ -9,6 +9,7 @@
 #    - Day zoom view (minute-by-minute horizontal bars with job labels).
 #    - Month calendar heatmap showing job density.
 #    - Yearly calendar heatmap grid (3x4 columns) showing density.
+#    - Next runs agenda: chronological upcoming executions (--next).
 # ==============================================================================
 
 # ANSI Color Codes
@@ -1218,6 +1219,197 @@ EOF
 }
 
 # Handle command line arguments
+# ------------------------------------------------------------------------------
+# Next runs agenda
+# ------------------------------------------------------------------------------
+
+# alias_to_fields <@alias>
+# Echoes the equivalent "min hour dom mon dow" for a cron alias,
+# or nothing for @reboot / unknown aliases (they have no next run time).
+alias_to_fields() {
+    case "$1" in
+        @hourly)            echo "0 * * * *" ;;
+        @daily|@midnight)   echo "0 0 * * *" ;;
+        @weekly)            echo "0 0 * * 0" ;;
+        @monthly)           echo "0 0 1 * *" ;;
+        @yearly|@annually)  echo "0 0 1 1 *" ;;
+        *)                  echo "" ;;
+    esac
+}
+
+# next_run_epoch <min> <hour> <dom> <mon> <dow> <from_epoch>
+# Echoes the epoch of the next run strictly after <from_epoch>,
+# or nothing when there is no run within the next 4 years.
+# DOM/DOW semantics match cronjob_runs_on_day: when both fields are
+# restricted, a match on either one is enough.
+next_run_epoch() {
+    python3 - "$1" "$2" "$3" "$4" "$5" "$6" <<'PYEOF'
+import sys
+from datetime import datetime, timedelta
+
+def expand(field, lo, hi):
+    values = set()
+    for part in field.split(","):
+        step = 1
+        if "/" in part:
+            part, step_s = part.split("/", 1)
+            step = int(step_s)
+        if part == "*":
+            start, end = lo, hi
+        elif "-" in part:
+            a, b = part.split("-", 1)
+            start, end = int(a), int(b)
+        else:
+            start = end = int(part)
+        values.update(range(start, end + 1, step))
+    return values
+
+min_f, hour_f, dom_f, mon_f, dow_f = sys.argv[1:6]
+from_epoch = int(sys.argv[6])
+
+try:
+    minutes = sorted(expand(min_f, 0, 59))
+    hours = sorted(expand(hour_f, 0, 23))
+    doms = expand(dom_f, 1, 31)
+    mons = expand(mon_f, 1, 12)
+    dows = {0 if d == 7 else d for d in expand(dow_f, 0, 7)}
+except ValueError:
+    sys.exit(0)
+
+start = datetime.fromtimestamp(from_epoch).replace(second=0, microsecond=0) + timedelta(minutes=1)
+day = start.replace(hour=0, minute=0)
+for _ in range(366 * 4 + 2):
+    cron_dow = (day.weekday() + 1) % 7  # Mon=1 .. Sat=6, Sun=0
+    dom_match = day.day in doms
+    dow_match = cron_dow in dows
+    if dom_f != "*" and dow_f != "*":
+        day_match = dom_match or dow_match
+    else:
+        day_match = dom_match and dow_match
+    if day.month in mons and day_match:
+        for h in hours:
+            for m in minutes:
+                cand = day.replace(hour=h, minute=m)
+                if cand >= start:
+                    print(int(cand.timestamp()))
+                    sys.exit(0)
+    day += timedelta(days=1)
+PYEOF
+}
+
+# format_relative <epoch> <now_epoch> -> "in 12m" / "in 3h 05m" / "in 2d 4h"
+format_relative() {
+    local diff=$(( $1 - $2 ))
+    if [ "$diff" -lt 3600 ]; then
+        echo "in $((diff / 60))m"
+    elif [ "$diff" -lt 86400 ]; then
+        printf "in %dh %02dm" $((diff / 3600)) $(((diff % 3600) / 60))
+    else
+        echo "in $((diff / 86400))d $(((diff % 86400) / 3600))h"
+    fi
+}
+
+# format_epoch <epoch> -> "Mon 14 Dec 03:00" (GNU and BSD date)
+format_epoch() {
+    date -d "@$1" '+%a %d %b %H:%M' 2>/dev/null || date -r "$1" '+%a %d %b %H:%M'
+}
+
+# cron_next_agenda [count] [interactive]
+# Chronological agenda of the next <count> runs across all active jobs.
+# Interactive mode (default) clears the screen and waits for Enter;
+# non-interactive mode (used by --next) just prints, for scripting.
+cron_next_agenda() {
+    local count="${1:-20}"
+    local interactive="${2:-1}"
+    local now
+    now=$(date +%s)
+
+    if [ "$interactive" = "1" ]; then
+        clear
+        echo -e "${CYAN}==========================================${NC}"
+        echo -e "${YELLOW}           NEXT RUNS AGENDA               ${NC}"
+        echo -e "${CYAN}==========================================${NC}"
+        echo ""
+    fi
+
+    # Collect active jobs: fields, label and original schedule text.
+    local -a job_fields=() job_labels=() job_sched=() job_next=()
+    local -a boot_labels=()
+    local line min hour dom mon dow cmd fields label next sched
+    while IFS= read -r line; do
+        is_cronjob "$line" || continue
+        if [[ "$line" =~ ^[[:space:]]*(@[a-zA-Z]+)[[:space:]]+(.+)$ ]]; then
+            local alias="${BASH_REMATCH[1]}"
+            cmd="${BASH_REMATCH[2]}"
+            label=$(get_job_label "$cmd")
+            if [ "$alias" = "@reboot" ]; then
+                boot_labels+=("$label")
+                continue
+            fi
+            fields=$(alias_to_fields "$alias")
+            [ -z "$fields" ] && continue
+            read -r min hour dom mon dow <<< "$fields"
+            sched="$alias"
+        else
+            read -r min hour dom mon dow cmd <<< "$line"
+            label=$(get_job_label "$cmd")
+            sched="$min $hour $dom $mon $dow"
+        fi
+        next=$(next_run_epoch "$min" "$hour" "$dom" "$mon" "$dow" "$now")
+        [ -z "$next" ] && continue
+        job_fields+=("$min $hour $dom $mon $dow")
+        job_labels+=("$label")
+        job_sched+=("$sched")
+        job_next+=("$next")
+    done < <(crontab -l 2>/dev/null | grep -v '^#' | grep -v '^$')
+
+    if [ "${#job_labels[@]}" -eq 0 ] && [ "${#boot_labels[@]}" -eq 0 ]; then
+        echo -e "${YELLOW}No active cronjobs found.${NC}"
+    else
+        # Repeatedly take the earliest upcoming run, then advance that job,
+        # so frequent jobs appear multiple times in true chronological order.
+        local shown=0 i best
+        while [ "$shown" -lt "$count" ] && [ "${#job_labels[@]}" -gt 0 ]; do
+            best=0
+            for i in "${!job_next[@]}"; do
+                if [ "${job_next[$i]}" -lt "${job_next[$best]}" ]; then
+                    best=$i
+                fi
+            done
+            printf "  %-16s %-11s %s  ${BLUE}(%s)${NC}\n" \
+                "$(format_epoch "${job_next[$best]}")" \
+                "$(format_relative "${job_next[$best]}" "$now")" \
+                "${job_labels[$best]}" \
+                "${job_sched[$best]}"
+            shown=$((shown + 1))
+            read -r min hour dom mon dow <<< "${job_fields[$best]}"
+            next=$(next_run_epoch "$min" "$hour" "$dom" "$mon" "$dow" "${job_next[$best]}")
+            if [ -z "$next" ]; then
+                unset 'job_fields[best]' 'job_labels[best]' 'job_sched[best]' 'job_next[best]'
+                job_fields=("${job_fields[@]}")
+                job_labels=("${job_labels[@]}")
+                job_sched=("${job_sched[@]}")
+                job_next=("${job_next[@]}")
+            else
+                job_next[$best]="$next"
+            fi
+        done
+
+        if [ "${#boot_labels[@]}" -gt 0 ]; then
+            echo ""
+            echo -e "${CYAN}At boot (@reboot):${NC}"
+            for label in "${boot_labels[@]}"; do
+                echo "  $label"
+            done
+        fi
+    fi
+
+    if [ "$interactive" = "1" ]; then
+        echo ""
+        read -p "Press Enter to return."
+    fi
+}
+
 show_help() {
     echo -e "${YELLOW}CronTUI - Terminal-based visualizer and manager for cronjobs.${NC}"
     echo ""
@@ -1228,6 +1420,7 @@ show_help() {
     echo -e "  -h, --help      Show this help message and exit"
     echo -e "  -v, --version   Show version information and exit"
     echo -e "  -d, --doctor    Run environment health diagnostics"
+    echo -e "  -n, --next [N]  Show the next N upcoming runs (default 20) and exit"
     echo ""
     echo -e "Interactive Menu:"
     echo -e "  Run without any arguments to start the interactive TUI menu."
@@ -1318,6 +1511,10 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
             run_doctor
             exit 0
             ;;
+        -n|--next)
+            cron_next_agenda "${2:-20}" 0
+            exit 0
+            ;;
         "")
             # No arguments, proceed to main loop
             ;;
@@ -1350,6 +1547,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
         echo -e "  m) Month Heatmap calendar"
         echo -e "  j) Year Heatmap calendar"
         echo -e "  c) Check for Cron Conflicts"
+        echo -e "  n) Next runs agenda"
         echo -e ""
         echo -e "  0) Exit"
         echo -e "${CYAN}==========================================${NC}"
@@ -1377,6 +1575,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
             m|M) cron_month_view ;;
             j|J) cron_year_view ;;
             c|C) cron_conflict_detection ;;
+            n|N) cron_next_agenda ;;
             0) echo "Goodbye!"; exit 0 ;;
             *) echo -e "${RED}Invalid choice!${NC}"; sleep 1 ;;
         esac
