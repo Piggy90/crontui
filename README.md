@@ -54,6 +54,8 @@ A calendar representation (rendered in standard 3x4 columns for the yearly view)
 - **Month Heatmap**: Visual month-calendar heatmap representing job density per day.
 - **Year Heatmap**: A stunning 3x4 grid rendering of all 12 months with day-by-day job density heatmaps.
 - **Health & Logs**: Easily check service status (cron/crond), task count, view syslogs via `journalctl`, and view custom task logs if available.
+- **Undo**: Every add, edit, remove and toggle keeps a timestamped crontab backup. Menu `u` restores one, and backs up the current crontab first.
+- **Failed runs**: With a digest file, the job list and the next-runs agenda mark a job whose latest run failed.
 
 ---
 
@@ -147,6 +149,7 @@ Format example for `~/.config/crontui/config`:
 ```bash
 LOG_DIR="/var/lib/cron-notify"
 DIGEST_FILE="/var/lib/cron-notify/runs.tsv"
+BACKUP_DIR="$HOME/.local/share/crontui/backups"
 ```
 
 ### Environment Variables
@@ -156,6 +159,7 @@ Environment variables override settings defined in configuration files:
 | :--- | :--- | :--- |
 | `CRONTUI_LOG_DIR` | Directory containing individual task logs (e.g. `*.last.log`). | `/var/lib/cron-notify` |
 | `CRONTUI_DIGEST_FILE` | Path to a tab-separated TSV file logging cron runs. | `/var/lib/cron-notify/runs.tsv` |
+| `CRONTUI_BACKUP_DIR` | Directory for timestamped crontab backups (newest 10 kept). | `~/.local/share/crontui/backups` |
 
 If these files/directories are not present, `CronTUI` will automatically fall back to showing standard system logs via `journalctl` or `/var/log/syslog`.
 

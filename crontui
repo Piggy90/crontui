@@ -10,6 +10,8 @@
 #    - Month calendar heatmap showing job density.
 #    - Yearly calendar heatmap grid (3x4 columns) showing density.
 #    - Next runs agenda: chronological upcoming executions (--next).
+#    - Automatic crontab backup before every change, with undo restore.
+#    - Failed last runs (from the cron-digest) marked in overview/agenda.
 # ==============================================================================
 
 # ANSI Color Codes
@@ -27,6 +29,7 @@ NC='\033[0m'
 # Configurable paths via environment variables or configuration files
 LOG_DIR="${CRONTUI_LOG_DIR:-${LOG_DIR:-/var/lib/cron-notify}}"
 DIGEST_FILE="${CRONTUI_DIGEST_FILE:-${DIGEST_FILE:-/var/lib/cron-notify/runs.tsv}}"
+BACKUP_DIR="${CRONTUI_BACKUP_DIR:-${BACKUP_DIR:-$HOME/.local/share/crontui/backups}}"
 
 
 expand_field() {
@@ -731,6 +734,126 @@ crontab_lines_normalized() {
     done < <(crontab -l 2>/dev/null)
 }
 
+# ------------------------------------------------------------------------------
+# Backup & undo
+# ------------------------------------------------------------------------------
+
+# crontab_backup
+# Saves the current crontab to $BACKUP_DIR with a timestamped name and
+# prunes to the newest 10 backups. Echoes the backup path.
+# Called automatically before every add/edit/remove/toggle.
+crontab_backup() {
+    mkdir -p "$BACKUP_DIR" 2>/dev/null || return 1
+    local current
+    current=$(crontab -l 2>/dev/null) || return 1
+    [ -z "$current" ] && return 1
+
+    local stamp file n=1
+    stamp=$(date '+%Y%m%d-%H%M%S')
+    file="$BACKUP_DIR/crontab-$stamp.txt"
+    while [ -e "$file" ]; do
+        file="$BACKUP_DIR/crontab-$stamp-$n.txt"
+        n=$((n + 1))
+    done
+    printf "%s\n" "$current" > "$file" || return 1
+
+    # Prune to the newest 10 (timestamped names sort chronologically)
+    local -a backups=("$BACKUP_DIR"/crontab-*.txt)
+    if [ "${#backups[@]}" -gt 10 ]; then
+        local excess=$(( ${#backups[@]} - 10 )) i
+        for ((i = 0; i < excess; i++)); do
+            rm -f "${backups[$i]}"
+        done
+    fi
+
+    echo "$file"
+}
+
+# cron_undo
+# Lists backups newest-first and restores the chosen one. The current
+# crontab is backed up first, so an undo can itself be undone.
+cron_undo() {
+    clear
+    echo -e "${CYAN}==========================================${NC}"
+    echo -e "${YELLOW}        UNDO - RESTORE BACKUP             ${NC}"
+    echo -e "${CYAN}==========================================${NC}"
+    echo ""
+
+    local -a backups=("$BACKUP_DIR"/crontab-*.txt)
+    if [ ! -e "${backups[0]}" ]; then
+        echo -e "${YELLOW}No backups found in $BACKUP_DIR.${NC}"
+        echo -e "A backup is made automatically before every change."
+        echo ""
+        read -p "Press Enter to continue."
+        return
+    fi
+
+    local i idx=1 jobs
+    for ((i = ${#backups[@]} - 1; i >= 0; i--)); do
+        jobs=$(grep -cvE '^[[:space:]]*(#|$)' "${backups[$i]}")
+        printf "  %d) %s  (%s jobs)\n" "$idx" "$(basename "${backups[$i]}")" "$jobs"
+        idx=$((idx + 1))
+    done
+    echo ""
+
+    local choice
+    read -p "Choose a backup to restore (0 = cancel): " choice
+    if ! [[ "$choice" =~ ^[1-9][0-9]*$ ]] || [ "$choice" -gt "${#backups[@]}" ]; then
+        echo -e "${YELLOW}Cancelled.${NC}"
+        read -p "Press Enter to continue."
+        return
+    fi
+
+    local target="${backups[$((${#backups[@]} - choice))]}"
+    local confirm
+    read -p "Restore $(basename "$target")? Current crontab is backed up first. [y/N] " confirm
+    if [[ ! "$confirm" =~ ^[yY] ]]; then
+        echo -e "${YELLOW}Cancelled.${NC}"
+        read -p "Press Enter to continue."
+        return
+    fi
+
+    crontab_backup >/dev/null
+    if crontab "$target"; then
+        echo -e "${GREEN}✔ Crontab restored from $(basename "$target").${NC}"
+    else
+        echo -e "${RED}✘ Restore failed.${NC}"
+    fi
+    read -p "Press Enter to continue."
+}
+
+# ------------------------------------------------------------------------------
+# Failed-run marking (from the cron-digest)
+# ------------------------------------------------------------------------------
+
+# Last known status per digest task label: "ok" or "fail".
+declare -A DIGEST_STATUS=()
+
+# load_digest_status
+# Reads $DIGEST_FILE (TSV: Timestamp, Task, Status, Duration, Extra).
+# Later rows win, so the map holds each task's most recent status.
+# No digest file simply means no marking.
+load_digest_status() {
+    DIGEST_STATUS=()
+    [ -f "$DIGEST_FILE" ] || return 0
+    local ts task status rest
+    while IFS=$'\t' read -r ts task status rest; do
+        [ -z "$task" ] && continue
+        case "${status,,}" in
+            *fail*|*error*|*✘*) DIGEST_STATUS["$task"]="fail" ;;
+            *ok*|*success*|*✔*) DIGEST_STATUS["$task"]="ok" ;;
+        esac
+    done < "$DIGEST_FILE"
+}
+
+# failed_mark <label>
+# Echoes a red marker when the label's last digest run failed.
+failed_mark() {
+    if [ "${DIGEST_STATUS[$1]:-}" = "fail" ]; then
+        printf " ${RED}✘ laatste run mislukt${NC}"
+    fi
+}
+
 cron_toggle() {
     clear
     echo -e "${CYAN}==========================================${NC}"
@@ -795,6 +918,7 @@ cron_toggle() {
         fi
         
         crontab_lines[$target_idx]="$new_line"
+        crontab_backup >/dev/null
         printf "%s\n" "${crontab_lines[@]}" | crontab -
         echo -e "${GREEN}✔ Cronjob state successfully toggled!${NC}"
     else
@@ -908,6 +1032,7 @@ cron_edit() {
         fi
         
         crontab_lines[$target_idx]="$final_line"
+        crontab_backup >/dev/null
         printf "%s\n" "${crontab_lines[@]}" | crontab -
         echo -e "\n${GREEN}✔ Cronjob successfully updated!${NC}"
     else
@@ -920,29 +1045,35 @@ cron_view() {
     clear
     echo -e "${CYAN}--- Active Cronjobs in crontab ---${NC}"
     echo ""
-    local line min hour dom mon dow cmd
+    load_digest_status
+    local line min hour dom mon dow cmd label
     while IFS= read -r line; do
         is_cronjob "$line" || continue
         if [[ "$line" =~ ^[[:space:]]*(@[a-zA-Z]+)[[:space:]]+(.+)$ ]]; then
             local alias="${BASH_REMATCH[1]}" fields
             cmd="${BASH_REMATCH[2]}"
+            label=$(get_job_label "$cmd")
             fields=$(alias_to_fields "$alias")
             if [ -n "$fields" ]; then
                 read -r min hour dom mon dow <<< "$fields"
-                printf "  %-28s %s ${BLUE}(%s)${NC}\n" \
-                    "$(get_job_label "$cmd")" \
+                printf "  %-28s %s ${BLUE}(%s)${NC}%s\n" \
+                    "$label" \
                     "$(describe_schedule "$min" "$hour" "$dom" "$mon" "$dow")" \
-                    "$alias"
+                    "$alias" \
+                    "$(failed_mark "$label")"
             else
-                printf "  %-28s %s ${BLUE}(%s)${NC}\n" \
-                    "$(get_job_label "$cmd")" "bij opstarten" "$alias"
+                printf "  %-28s %s ${BLUE}(%s)${NC}%s\n" \
+                    "$label" "bij opstarten" "$alias" \
+                    "$(failed_mark "$label")"
             fi
         else
             read -r min hour dom mon dow cmd <<< "$line"
-            printf "  %-28s %s ${BLUE}(%s)${NC}\n" \
-                "$(get_job_label "$cmd")" \
+            label=$(get_job_label "$cmd")
+            printf "  %-28s %s ${BLUE}(%s)${NC}%s\n" \
+                "$label" \
                 "$(describe_schedule "$min" "$hour" "$dom" "$mon" "$dow")" \
-                "$min $hour $dom $mon $dow"
+                "$min $hour $dom $mon $dow" \
+                "$(failed_mark "$label")"
         fi
     done < <(crontab -l 2>/dev/null | grep -v '^#' | grep -v '^$')
     echo ""
@@ -961,6 +1092,7 @@ cron_add() {
     read -p "Command to execute: " command
     
     if [ -n "$schedule" ] && [ -n "$command" ]; then
+        crontab_backup >/dev/null
         (crontab -l 2>/dev/null; echo "$schedule $command") | crontab -
         echo -e "\n${GREEN}✔ Cronjob successfully added!${NC}"
     else
@@ -1002,6 +1134,7 @@ cron_remove() {
         return
     elif [[ "$num" =~ ^[1-9][0-9]*$ ]] && [ "$num" -le "$num_crons" ]; then
         local target_line="${crons[$((num-1))]}"
+        crontab_backup >/dev/null
         crontab -l 2>/dev/null | grep -F -v "$target_line" | crontab -
         echo -e "\n${GREEN}✔ Cronjob successfully removed!${NC}"
     else
@@ -1514,6 +1647,7 @@ cron_next_agenda() {
     fi
 
     # Collect active jobs: fields, label and original schedule text.
+    load_digest_status
     local -a job_fields=() job_labels=() job_sched=() job_next=()
     local -a boot_labels=()
     local line min hour dom mon dow cmd fields label next sched
@@ -1557,11 +1691,12 @@ cron_next_agenda() {
                     best=$i
                 fi
             done
-            printf "  %-16s %-11s %s  ${BLUE}(%s)${NC}\n" \
+            printf "  %-16s %-11s %s  ${BLUE}(%s)${NC}%s\n" \
                 "$(format_epoch "${job_next[$best]}")" \
                 "$(format_relative "${job_next[$best]}" "$now")" \
                 "${job_labels[$best]}" \
-                "${job_sched[$best]}"
+                "${job_sched[$best]}" \
+                "$(failed_mark "${job_labels[$best]}")"
             shown=$((shown + 1))
             if [ "$per_job" = "1" ]; then
                 unset 'job_fields[best]' 'job_labels[best]' 'job_sched[best]' 'job_next[best]'
@@ -1749,6 +1884,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
         echo -e "  j) Year Heatmap calendar"
         echo -e "  c) Check for Cron Conflicts"
         echo -e "  n) Next runs agenda"
+        echo -e "  u) Undo last change (restore backup)"
         echo -e ""
         echo -e "  0) Exit"
         echo -e "${CYAN}==========================================${NC}"
@@ -1777,6 +1913,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
             j|J) cron_year_view ;;
             c|C) cron_conflict_detection ;;
             n|N) cron_next_agenda 20 1 1 ;;
+            u|U) cron_undo ;;
             0) echo "Goodbye!"; exit 0 ;;
             *) echo -e "${RED}Invalid choice!${NC}"; sleep 1 ;;
         esac

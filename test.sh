@@ -104,6 +104,40 @@ assert_equals "sync.py" "$(get_job_label "python3 /opt/tools/sync.py --fast")" "
 assert_equals "healthcheck.sh" "$(get_job_label "FOO=bar /usr/local/bin/healthcheck.sh")" "get_job_label env assignment"
 assert_equals "remux.sh" "$(get_job_label "flock -n /tmp/job.lock /root/scripts/remux.sh")" "get_job_label flock script"
 
+# 10. Test crontab_backup (stubbed crontab, temp backup dir)
+TEST_TMP=$(mktemp -d)
+BACKUP_DIR="$TEST_TMP/backups"
+crontab() {
+    if [ "$1" = "-l" ]; then
+        echo "0 3 * * * /root/scripts/backup.sh"
+        echo "*/5 * * * * /usr/local/bin/healthcheck.sh"
+    fi
+}
+BACKUP_FILE=$(crontab_backup)
+assert_equals "0" "$?" "crontab_backup succeeds"
+assert_equals "2" "$(grep -c . "$BACKUP_FILE")" "crontab_backup saves both jobs"
+# Pruning: create 12 fake older backups, then one more real backup
+for i in $(seq -w 1 12); do echo "x" > "$BACKUP_DIR/crontab-20260101-0000$i.txt"; done
+crontab_backup >/dev/null
+assert_equals "10" "$(ls "$BACKUP_DIR"/crontab-*.txt | wc -l | tr -d ' ')" "crontab_backup prunes to newest 10"
+unset -f crontab
+
+# 11. Test load_digest_status / failed_mark
+DIGEST_FILE="$TEST_TMP/runs.tsv"
+printf '2026-12-13 03:00\tbackup\tOK\t12s\t\n' > "$DIGEST_FILE"
+printf '2026-12-13 04:00\tbackup\tFAILED\t3s\texit 1\n' >> "$DIGEST_FILE"
+printf '2026-12-13 04:05\thealthcheck\tSUCCESS\t1s\t\n' >> "$DIGEST_FILE"
+load_digest_status
+assert_equals "fail" "${DIGEST_STATUS[backup]}" "digest last status wins (backup failed)"
+assert_equals "ok" "${DIGEST_STATUS[healthcheck]}" "digest healthcheck ok"
+assert_equals "" "${DIGEST_STATUS[unknown]:-}" "digest unknown task has no status"
+case "$(failed_mark backup)" in
+    *"laatste run mislukt"*) assert_equals "mark" "mark" "failed_mark marks failed job" ;;
+    *) assert_equals "mark" "no mark" "failed_mark marks failed job" ;;
+esac
+assert_equals "" "$(failed_mark healthcheck)" "failed_mark silent for ok job"
+rm -rf "$TEST_TMP"
+
 echo "============================================================"
 echo -e "Summary: \033[0;32m$passed passed\033[0m, \033[0;31m$failed failed\033[0m"
 
