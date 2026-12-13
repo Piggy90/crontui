@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [1.2.1-dev] - 2026-12-13
+## [1.2.1] - 2026-12-13
 
 ### Added
 - **Next runs agenda**: menu option `n` and `crontui --next [N]` list the next upcoming runs across active jobs, in chronological order. `@reboot` jobs are listed separately. DOM and DOW both set means either one matches, same as the heatmaps.
