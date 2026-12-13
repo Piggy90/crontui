@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [1.2.2-dev] - 2026-12-13
+## [1.2.2] - 2026-12-13
 
 ### Added
 - **Human schedule text**: `describe_schedule` explains a schedule in Dutch ("elke maandag om 04:30", "elke 15 minuten"). Shown in the job list, the edit screen and the next-runs agenda.

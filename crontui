@@ -1771,7 +1771,7 @@ show_help() {
 }
 
 show_version() {
-    echo "CronTUI v1.2.2-dev"
+    echo "CronTUI v1.2.2"
 }
 
 run_doctor() {
