@@ -96,6 +96,10 @@ assert_equals "elk uur op :15" "$(describe_schedule 15 '*' '*' '*' '*')" "descri
 assert_equals "op dag 1 van de maand om 00:00" "$(describe_schedule 0 0 1 '*' '*')" "describe monthly on day 1"
 assert_equals "elke werkdag om 09:00" "$(describe_schedule 0 9 '*' '*' '1-5')" "describe weekdays 09:00"
 assert_equals "elk weekend om 10:00" "$(describe_schedule 0 10 '*' '*' '0,6')" "describe weekend 10:00"
+assert_equals "elke 30 minuten tussen 01:00 en 06:59" "$(describe_schedule '*/30' '1-6' '*' '*' '*')" "describe step in hour range"
+assert_equals "elk uur tussen 09:00 en 17:00" "$(describe_schedule 0 '9-17' '*' '*' '*')" "describe hourly in hour range"
+assert_equals "elke minuut tussen 22:00 en 23:59" "$(describe_schedule '*' '22-23' '*' '*' '*')" "describe every minute in hour range"
+assert_equals "elke dag om 08:00, 12:00, 18:00" "$(describe_schedule 0 '8,12,18' '*' '*' '*')" "describe hour list"
 
 # 9. Test get_job_label script extraction
 assert_equals "backup.sh" "$(get_job_label "bash -c '/root/scripts/backup.sh --all'")" "get_job_label bash -c script"

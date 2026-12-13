@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **One line per job**: menu `n` and `crontui --next --per-job` list each job once, so every-minute jobs do not fill the agenda. `crontui --next` still lists repeated runs.
 - **Crontab backup and undo**: every add, edit, remove and toggle stores a timestamped crontab in `~/.local/share/crontui/backups/` (override with `CRONTUI_BACKUP_DIR`). Only the newest 10 are kept. Menu `u` restores a backup and backs up the current crontab first, so an undo can be undone.
 - **Failed-run marks**: when the digest file exists, the job list and the agenda show a red `✘ laatste run mislukt` after a job whose latest run failed. The match is the digest Task column against the job label.
+- **Hour ranges and hour lists**: `*/30 1-6 * * *` reads as "elke 30 minuten tussen 01:00 en 06:59", `0 9-17 * * *` as "elk uur tussen 09:00 en 17:00", `* 22-23 * * *` as "elke minuut tussen 22:00 en 23:59", and `0 8,12,18 * * *` as "elke dag om 08:00, 12:00, 18:00".
 
 ## [1.2.1] - 2026-12-13
 

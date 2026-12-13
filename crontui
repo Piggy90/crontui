@@ -203,6 +203,24 @@ describe_schedule() {
         printf -v time_desc "om %02d:%02d" "$hour" "$min"
     elif [[ "$min" =~ ^[0-9]+$ ]] && [[ "$hour" =~ ^\*/([0-9]+)$ ]]; then
         printf -v time_desc "elke %s uur op :%02d" "${BASH_REMATCH[1]}" "$min"
+    elif [[ "$min" =~ ^\*/([0-9]+)$ ]] && [[ "$hour" =~ ^[0-9]+-[0-9]+$ ]]; then
+        local step="${min#*/}"
+        printf -v time_desc "elke %s minuten tussen %02d:00 en %02d:59" \
+            "$step" "${hour%-*}" "${hour#*-}"
+    elif [ "$min" = "*" ] && [[ "$hour" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+        printf -v time_desc "elke minuut tussen %02d:00 en %02d:59" \
+            "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    elif [[ "$min" =~ ^[0-9]+$ ]] && [[ "$hour" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+        printf -v time_desc "elk uur tussen %02d:%02d en %02d:%02d" \
+            "${BASH_REMATCH[1]}" "$min" "${BASH_REMATCH[2]}" "$min"
+    elif [[ "$min" =~ ^[0-9]+$ ]] && [[ "$hour" =~ ^[0-9]+(,[0-9]+)+$ ]]; then
+        local times="" h
+        for h in $(echo "$hour" | tr ',' ' '); do
+            local t
+            printf -v t "%02d:%02d" "$h" "$min"
+            if [ -z "$times" ]; then times="$t"; else times="$times, $t"; fi
+        done
+        time_desc="om $times"
     else
         echo "$min $hour $dom $mon $dow"
         return
